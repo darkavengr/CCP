@@ -447,19 +447,6 @@ size_t map_system_page(size_t page,void *physaddr) {
 return(map_page_internal((uint64_t) PAGE_SYSTEM | PAGE_RW | PAGE_PRESENT,page,physaddr));
 }
 
-size_t map_swapped_out_system_page(size_t page) {
-return(map_page_internal(PAGE_SYSTEM | PAGE_RW | PAGE_SWAPPED_OUT,page,0));
-}
-
-size_t map_swapped_out_user_page(size_t page) {
-return(map_page_internal(PAGE_USER | PAGE_RW | PAGE_SWAPPED_OUT,page,0));
-}
-
-size_t swap_entry_in(size_t virtualaddress,size_t entry) {
-return(map_page_internal(entry & 0xfff,virtualaddress,entry & 0xfffff000));
-}
-
-
 void set_initial_process_paging_end(void) {
 processpaging_end=processpaging;
 }
