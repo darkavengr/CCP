@@ -33,11 +33,11 @@ global get_initial_kernel_stack_base
 global get_initial_kernel_stack_top
 global get_kernel_stack_size
 
-extern irq_exit
 extern get_kernel_stack_top
 extern get_process_stack_size
 extern save_kernel_stack_pointer
 extern set_tss_rsp0
+extern getpid
 
 [BITS 64]
 use64
@@ -80,20 +80,48 @@ mov	qword [rdi-16],0x200			; user rflags; enable interrupts on iret
 mov	qword [rdi-24],USER_CODE_SELECTOR	; user cs
 mov	qword [rdi-32],rsi			; user rip
 
-mov	qword [rdi-40],0xFFFFFFFFFFFFFFFF	; rax
-mov	qword [rdi-48],0xEEEEEEEEEEEEEEEE	; rbx
-mov	qword [rdi-56],0xDDDDDDDDDDDDDDDD	; rcx
-mov	qword [rdi-64],0xCCCCCCCCCCCCCCCC	; rdx
-mov	qword [rdi-72],0xBBBBBBBBBBBBBBBB	; rsi
-mov	qword [rdi-80],0xAAAAAAAAAAAAAAAA	; rdi 
-mov	qword [rdi-88],0x9999999999999999	; r15
-mov	qword [rdi-96],0x8888888888888888	; r14
-mov	qword [rdi-104],0x7777777777777777	; r13
-mov	qword [rdi-112],0x6666666666666666	; r12
-mov	qword [rdi-120],0x5555555555555555	; r11
-mov	qword [rdi-128],0x4444444444444444	; r10
-mov	qword [rdi-136],0x3333333333333333	; r9
-mov	qword [rdi-144],0x2222222222222222	; r8
+mov	rax,qword 0xFFFFFFFFFFFFFFFF		; rax
+mov	[rdi-40],rax
+
+mov	rax,qword 0xEEEEEEEEEEEEEEEE		; rbx
+mov	[rdi-48],rax
+
+mov	rax,qword 0xDDDDDDDDDDDDDDDD		; rcx
+mov	[rdi-56],rax
+
+mov	rax,qword 0xDDDDDDDDDDDDDDDD		; rdx
+mov	[rdi-64],rax
+
+mov	rax,qword 0xBBBBBBBBBBBBBBBB		; rsi
+mov	[rdi-72],rax
+
+mov	rax,qword 0xAAAAAAAAAAAAAAAA	; rdi
+mov	[rdi-80],rax
+
+mov	rax,qword 0x9999999999999999	; r15
+mov	[rdi-88],rax
+
+mov	rax,qword 0x8888888888888888	; r14
+mov	[rdi-96],rax
+
+mov	rax,qword 0x7777777777777777	; r13
+mov	[rdi-104],rax
+
+mov	rax,qword 0x6666666666666666	; r12
+mov	[rdi-112],rax
+
+mov	rax,qword 0x5555555555555555	; r11
+mov	[rdi-120],rax
+
+mov	rax,qword 0x4444444444444444	; r10
+mov	[rdi-128],rax
+
+mov	rax,qword 0x3333333333333333	; r9
+mov	[rdi-136],rax
+
+mov	rax,qword 0x2222222222222222	; r8
+mov	[rdi-144],rax
+
 mov	[rdi-152],rdx				; rbp
 
 ; Adjust kernel stack pointer to point to intial values
@@ -101,11 +129,6 @@ sub	rdi,19*8
 mov	r11,rdi
 
 call	save_kernel_stack_pointer
-
-; Set TSS RSP0 to ensure that the kernel stack is switched to next time the cpu switches to ring 0.
-
-mov	rdi,r11
-call	set_tss_rsp0
 ret
 
 get_initial_kernel_stack_base:
@@ -116,10 +139,4 @@ get_initial_kernel_stack_top:
 mov	rax,INITIAL_KERNEL_STACK_ADDRESS
 add	rax,INITIAL_KERNEL_STACK_SIZE
 ret
-
-get_kernel_stack_size:
-mov	rax,INITIAL_KERNEL_STACK_SIZE
-ret
-
-temprip dq 0
 

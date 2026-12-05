@@ -186,10 +186,6 @@ if(currentprocess != NULL) {
 	memcpy(saveenv,currentprocess->envptr,ENVIROMENT_SIZE);		/* copy enviroment variables */
 }
 
-//if(highest_pid_used) {
-//	asm("xchg %bx,%bx");
-//}
-
 page_init(highest_pid_used);				/* intialize page directory */	
 switch_address_space(highest_pid_used);			/* load page table */
 
@@ -350,40 +346,19 @@ next=processes;
 	
 while(next != NULL) {
 	if(next->pid == process) {		/* found process */
-		destroyprocess=getpid();
-
-		RemoveProcess(thisprocess);			/* remove process */
-
-		if(GetPreviousProcessPointer()->prev == NULL) {
-			update_current_process_pointer(get_processes_pointer());
-		}
-		else
-		{
-			update_current_process_pointer(GetPreviousProcessPointer()->prev);
-		}
-
-		switch_address_space(getpid());
-
-		freepages(destroyprocess);
+		freepages(next->pid);
 
 		unlock_mutex(&process_mutex);			/* unlock mutex */
-
-		yield();			/* switch to next process */
-		break;
-	}
-
-	next=next->next;
-}
-
-/* search through block processes list */
-
-next=blockedprocesses;
 	
-while(next != NULL) {
-	if(next->pid == process) {		/* found process */	
-		RemoveProcess(get_current_process_pointer());			/* remove process */
-		unlock_mutex(&process_mutex);			/* unlock mutex */
-		return(0);
+		next->prev->next=next->next;	/* remove process from the list */
+		kernelfree(next);
+
+		next=next->next;
+
+		if(next == NULL) next=processes;
+
+		switch_task_process_descriptor(NULL,next);	/* switch to next process */
+		break;
 	}
 
 	next=next->next;

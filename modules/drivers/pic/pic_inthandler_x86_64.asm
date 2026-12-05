@@ -2,6 +2,7 @@
 %include "pic.inc"
 
 extern callirqhandlers
+extern getpid
 
 global irq0
 global irq1
@@ -105,10 +106,11 @@ push	r14
 push	r15
 push	rbp
 
+mov	ebx,[rel irqnumber]		        ; get IRQ number
+
 mov	al,PIC_EOI			        ; reset PIC
 out	PIC_MASTER_COMMAND,al			; reset PIC master
 
-mov	ebx,[rel irqnumber]		        ; get IRQ number
 cmp	ebx,7			     	        ; if slave IRQ
 jle	nslave				        ; continue if not
 			     

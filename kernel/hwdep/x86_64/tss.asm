@@ -80,8 +80,7 @@ reserved dd 0
 rsp0 dq 0
 rsp1 dq 0
 rsp2 dq 0
-reserved2 dd 0
-reserved3 dd 0
+reserved1 dd 0
 ist1 dq 0
 ist2 dq 0
 ist3 dq 0
@@ -89,5 +88,8 @@ ist4 dq 0
 ist5 dq 0
 ist6 dq 0
 ist7 dq 0
+reserved2 dd 0
+reserved3 dw 0
+iobp dw 0
 end_tss:
 

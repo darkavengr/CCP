@@ -65,6 +65,9 @@ uint64_t *pagetableptr;
 uint64_t newpml4entry;
 uint64_t newpdptentry;
 uint64_t newpagedirentry;
+uint64_t newpml4entry_phys;
+uint64_t newpdptentry_phys;
+uint64_t newpagedirentry_phys;
 uint64_t addr;
 uint64_t *pageptr;
 
@@ -144,16 +147,8 @@ if(process == 0) return(0);		/* don't need to intialize if process 0 */
 virtual_address=heap_alloc_page_aligned(round_up(sizeof(PAGING),PAGE_SIZE));
 if(virtual_address == NULL) return(-1);
 
-//kprintf_direct("sizeof(size_t)=%X\n",sizeof(size_t));
-
-//kprintf_direct("virtual_address=%X\n",virtual_address);
-//asm("xchg %bx,%bx");
-
 pp=getphysicaladdress(virtual_address);
 if(pp == NULL) return(-1);
-
-//kprintf_direct("pp=%X\n",pp);
-//asm("xchg %bx,%bx");
 
 /* Important: make sure that is processpaging_end == processpaging */
 if(processpaging_end == NULL) processpaging_end=processpaging;
@@ -191,76 +186,56 @@ return(NULL);
 * In: process	Process ID
 *
 */
-
 size_t freepages(size_t process) {
-PAGING *next;
-size_t *pageptr;
-PAGING *previous;
-uint64_t *pagedir;
-size_t count;
-size_t pml4count;
-size_t pdptcount;
-size_t pdcount;
-size_t ptcount;
+PAGING *next=NULL;
 uint64_t *pagedirptr=NULL;
 uint64_t *pagetableptr=NULL;
-PAGING *savenext;
-PAGING *last;
+uint64_t *pdptptr=NULL;
+uint64_t *pml4ptr=NULL;
+size_t pdcount;
+size_t ptcount;
+size_t pdptcount;
+size_t pml4count;
+size_t address;
 
 next=processpaging;
 
 while(next != NULL) {
-	if(next->process == process) {
-		for(pml4count=0;pml4count < 511;pml4count++) {
-
-			for(pdptcount=0;pdptcount < 511;pdptcount++) {				/* page directories */
-				for(pdcount=0;pdcount < 511;pdcount++) {				/* page directories */
-					pagedirptr=signextend((0x1ff << 39) | (0x1ff << 30) | (pml4count << 21) | (pdptcount << 12),47);
-
-					if(pagedirptr[pdcount] != 0) {							/* in use */
-						pageptr=signextend((0x1ff << 39) | (pml4count << 30) | (pdptcount << 21) | (pdcount << 12),47);
-
-						for(ptcount=0;ptcount < 511;ptcount++) {
-							if(pageptr[ptcount] != 0) {					/* free page table  */
-							     kernelfree(pageptr[ptcount] & 0xfffffffffffff000);
-								     unmap_page(pageptr[ptcount] & 0xfffffffffffff000);
-							}
-						}	 
-				  	}
-				}
-			}
-		}
-
-		/* remove processpaging entry */
-
-		if(next == processpaging) {		/* first */	
-			processpaging=next->next;
-
-			remove_processpaging_entry(next);
-		}
-		else if(next->next == NULL) {		/* last */
-			savenext=next;
-
-			last->next=NULL;
-
-			remove_processpaging_entry(savenext);
-		}
-		else					/* middle */
-		{
-			savenext=next;
-			last->next=next->next;
-
-			remove_processpaging_entry(savenext);
-		}
-
-		return(0);
-	}
+	if(next->process == process) break;		/* found process */
 
 	next=next->next;
 }
 
-setlasterror(INVALID_PROCESS);
-return(-1);
+if(next == NULL) {		/* process page tables not found */	
+	setlasterror(INVALID_PROCESS);
+	return(-1);
+}
+
+/* walk through page directories and tables to free pages in directories already used */
+
+for(pml4count=0;pml4count < 256;pml4count++) {
+	pdptptr=signextend((uint64_t) (((uint64_t) 0x1ff << 39) | ((uint64_t) 0x1ff << 30) | ((uint64_t) 0x1ff << 21) | ((uint64_t) pml4count << 12)),47);
+
+	if(next->pml4[pml4count] != 0) {
+		for(pdptcount=0;pdptcount < 511;pdptcount++) {
+			if(pdptptr[pdptcount] != 0) {
+				pagedirptr=signextend(((uint64_t) ((uint64_t) 0x1ff << 39) | ((uint64_t) 0x1ff << 30) | ((uint64_t) pml4count << 21) | ((uint64_t) pdptcount << 12)),47);
+
+				for(pdcount=0;pdcount < 511;pdcount++) {
+			  		if(pagedirptr[pdcount] != 0) {
+						pagetableptr=signextend((uint64_t) ((uint64_t) 0x1ff << 39) | ((uint64_t) pml4count << 30) | ((uint64_t) pdptcount << 21) | ((uint64_t) pdcount << 12),47);
+
+						for(ptcount=0;ptcount < 511;ptcount++) {
+							if(pagetableptr[ptcount] != 0) free_physical(pagetableptr[ptcount] & ~0xfff);
+						}
+					}				
+			 	}
+			}
+		}
+	}
+}
+
+return(0);
 }
 
 /*
@@ -469,8 +444,21 @@ return(map_page_internal(PAGE_USER | PAGE_RW | PAGE_PRESENT,page,physaddr));
 * 
 */
 size_t map_system_page(size_t page,void *physaddr) { 
-return(map_page_internal(PAGE_SYSTEM | PAGE_RW | PAGE_PRESENT,page,physaddr));
+return(map_page_internal((uint64_t) PAGE_SYSTEM | PAGE_RW | PAGE_PRESENT,page,physaddr));
 }
+
+size_t map_swapped_out_system_page(size_t page) {
+return(map_page_internal(PAGE_SYSTEM | PAGE_RW | PAGE_SWAPPED_OUT,page,0));
+}
+
+size_t map_swapped_out_user_page(size_t page) {
+return(map_page_internal(PAGE_USER | PAGE_RW | PAGE_SWAPPED_OUT,page,0));
+}
+
+size_t swap_entry_in(size_t virtualaddress,size_t entry) {
+return(map_page_internal(entry & 0xfff,virtualaddress,entry & 0xfffff000));
+}
+
 
 void set_initial_process_paging_end(void) {
 processpaging_end=processpaging;
@@ -480,7 +468,7 @@ void remove_processpaging_entry(size_t virtaddress) {
 size_t size;
 size_t count;
 
-size=round_up(sizeof(PAGING),PAGE_SIZE);	/* round up to PAGE _SIZE */
+size=round_up(sizeof(PAGING),PAGE_SIZE);	/* round up to PAGE_SIZE */
 
 for(count=0;count < (size / PAGE_SIZE) + 1;count++) {
 	unmap_page(virtaddress);
@@ -489,5 +477,9 @@ for(count=0;count < (size / PAGE_SIZE) + 1;count++) {
 }
 
 return;
+}
+
+PAGING *GetProcessPagingPointer(void) {
+return(processpaging);
 }
 
