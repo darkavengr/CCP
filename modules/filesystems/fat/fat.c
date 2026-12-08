@@ -1125,24 +1125,6 @@ if((write_file_record.flags & FILE_POS_MOVED_BY_SEEK)) {
 	}
 }
 
-/* find block to read from */
-
-if(fattype == 12 || fattype == 16) {
-	fatsize=(bpb->sectorsperfat*bpb->numberoffats);
-
-	rootdirsize=((bpb->rootdirentries*FAT_ENTRY_SIZE)+bpb->sectorsperblock-1)/bpb->sectorsize;
-	datastart=bpb->reservedsectors+fatsize+rootdirsize;
-
-	blockno=((write_file_record.currentblock-2)*bpb->sectorsperblock)+datastart;
-}
-
-if(fattype == 32) {
-	fatsize=(bpb->fat32sectorsperfat*bpb->numberoffats);
-	datastart=bpb->reservedsectors+fatsize;
-	blockno=((write_file_record.currentblock-2)*bpb->sectorsperblock)+datastart;
-}
-
-
 iobuf=kernelalloc(bpb->sectorsperblock*bpb->sectorsize);
 if(iobuf == NULL) {
 	kernelfree(iobuf);
@@ -1166,17 +1148,22 @@ if((write_file_record.currentpos >= write_file_record.filesize) || \
 	if(write_file_record.startblock == 0) {				/* first block in chain */
 		sblock=newblock;
 
-		write_file_record.startblock=newblock;	
+		write_file_record.startblock=newblock;
+		write_file_record.currentblock=newblock;			/* new current block */
+
 		is_first_written_block=TRUE;				/* is first block written to empty file */
 	}	
+
+	count--;
 
 	/* need to add another block to FAT chain */
 
 	if((write_file_record.startblock == 0) || (write_file_record.currentpos % (bpb->sectorsperblock*bpb->sectorsize) == 0)) {
 		lastblock=write_file_record.currentblock;			/* save last block in FAT chain */
-		write_file_record.currentblock=newblock;			/* new current block */
 	
 		do {
+			kprintf_direct("count=%X\n",count);
+
 			if(fat_update_fat(write_file_record.drive,lastblock,(newblock >> 16),(newblock & 0xffff)) == -1) {
 				kernelfree(iobuf);
 				return(-1);
@@ -1185,34 +1172,49 @@ if((write_file_record.currentpos >= write_file_record.filesize) || \
 			lastblock=newblock;
 
 			newblock=fat_find_free_block(write_file_record.drive);
+		} while(count-- != 0);
 
-			count--;
-			} while(count != 0);
+		/* end of fat chain */
 
-			/* end of fat chain */
-
-			if(fattype == 12) {
-				if(fat_update_fat(write_file_record.drive,newblock,0,0xff8) == -1) {
-					kernelfree(iobuf);
-					return(-1);
-				}
-
+		if(fattype == 12) {
+			if(fat_update_fat(write_file_record.drive,newblock,0,0xff8) == -1) {
+				kernelfree(iobuf);
+				return(-1);
 			}
-			else if(fattype == 16) {
-				if(fat_update_fat(write_file_record.drive,newblock,0,0xfff8)  == -1) {
-					kernelfree(iobuf);
-					return(-1);
-				}
-			}
-			else if(fattype == 32) {
-				if(fat_update_fat(write_file_record.drive,newblock,0x0fff,0xfff8) == -1) {
-					kernelfree(iobuf);
-					return(-1);
-				}
-			}
-	
+
 		}
+		else if(fattype == 16) {
+			if(fat_update_fat(write_file_record.drive,newblock,0,0xfff8)  == -1) {
+				kernelfree(iobuf);
+				return(-1);
+			}
+		}
+		else if(fattype == 32) {
+			if(fat_update_fat(write_file_record.drive,newblock,0x0fff,0xfff8) == -1) {
+				kernelfree(iobuf);
+				return(-1);
+			}
+		}
+	
 	}
+}
+
+/* find block to write to*/
+
+if(fattype == 12 || fattype == 16) {
+	fatsize=(bpb->sectorsperfat*bpb->numberoffats);
+
+	rootdirsize=((bpb->rootdirentries*FAT_ENTRY_SIZE)+bpb->sectorsperblock-1)/bpb->sectorsize;
+	datastart=bpb->reservedsectors+fatsize+rootdirsize;
+
+	blockno=((write_file_record.currentblock-2)*bpb->sectorsperblock)+datastart;
+}
+
+if(fattype == 32) {
+	fatsize=(bpb->fat32sectorsperfat*bpb->numberoffats);
+	datastart=bpb->reservedsectors+fatsize;
+	blockno=((write_file_record.currentblock-2)*bpb->sectorsperblock)+datastart;
+}
 
 /* until all data written */
 
@@ -1229,12 +1231,7 @@ if(fattype == 32) {
 	datastart=bpb->reservedsectors+fatsize+bpb->fat32rootdirstart;
 }
 
-if(blockio(DEVICE_READ,write_file_record.drive,(uint64_t) blockno,iobuf) == -1) {		/* read block */
-	kernelfree(iobuf);
-	return(-1);
-}
-
-while(write_size > 0) {
+do {
 	/* adjust copy size */
 
 	if(write_size > (bpb->sectorsperblock*bpb->sectorsize)) {
@@ -1251,6 +1248,11 @@ while(write_size > 0) {
 
 	memcpy(iobuf+blockoffset,addr,count);			/* copy data to buffer */
 
+	if(blockio(DEVICE_WRITE,write_file_record.drive,(uint64_t) blockno,iobuf+blockoffset) == -1) {		/* write block */
+		kernelfree(iobuf);
+		return(-1);
+	}
+
 	addr += count;      /* point to next address */
 	
 	/* increment write size */
@@ -1262,11 +1264,6 @@ while(write_size > 0) {
 	/* if writing data that crosses a block boundary, find next block to write data */
 
 	if((write_file_record.currentpos+count+blockoffset) >= round_up(write_file_record.currentpos,(bpb->sectorsperblock*bpb->sectorsize))) {
-		if(blockio(DEVICE_WRITE,write_file_record.drive,(uint64_t) blockno,iobuf) == -1) {		/* write block */
-			kernelfree(iobuf);
-			return(-1);
-		}
-
 	 	write_file_record.currentblock=fat_get_next_block(write_file_record.drive,write_file_record.currentblock);
 		blockoffset=0;
 
@@ -1278,7 +1275,7 @@ while(write_size > 0) {
 		}
 	}
 
-}
+} while(write_size > 0);
 
 /* update file size, time and date */
 

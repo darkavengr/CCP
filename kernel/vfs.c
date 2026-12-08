@@ -171,6 +171,7 @@ openfiles_last->pipereadprevious=NULL;
 openfiles_last->pipelast=NULL;
 openfiles_last->pipereadptr=NULL;
 openfiles_last->filelocklist=NULL;
+openfiles_last->dup=NULL;
 openfiles_last->next=NULL;
 
 /* If opening block device */
@@ -467,6 +468,7 @@ FILERECORD *next;
 SPLITBUF splitbuf;
 BLOCKDEVICE *blockdevice;
 size_t readcount;
+size_t returnval;
 
 lock_mutex(&vfs_mutex);
 
@@ -489,6 +491,13 @@ if((next->access & O_RDONLY) == 0) {		/* not opened for read access */
 	return(-1);
 }
 
+/* read from duplicated handle */
+
+if(next->dup != NULL) {
+	next=next->dup;
+	handle=next->handle;
+}
+
 /*
  * if reading from character device, call device handler and return
  */
@@ -498,6 +507,8 @@ if((next->flags & FILE_CHARACTER_DEVICE)) {		/* character device I/O */
 		unlock_mutex(&vfs_mutex);
 		return(-1);
 	}
+
+	if(updatehandle(handle,next) == -1) return(-1);		/* update file information */
 
 	unlock_mutex(&vfs_mutex);
 
@@ -517,6 +528,8 @@ if((next->flags & FILE_BLOCK_DEVICE)) {		/* block device I/O */
 
 	next->currentblock++;			/* point to next block */
 	next->currentpos += (next->blockdevice.sectorsize*next->blockdevice.sectorsperblock);	/* update current position */
+
+	if(updatehandle(handle,next) == -1) return(-1);		/* update file information */
 
 	unlock_mutex(&vfs_mutex);
 
@@ -546,7 +559,13 @@ if(fs.read == NULL) {			/* not implemented */
 
 unlock_mutex(&vfs_mutex);
 
-return(fs.read(handle,addr,size));
+returnval=fs.read(handle,addr,size);
+
+if(returnval != -1) {
+	if(updatehandle(handle,next) == -1) return(-1);		/* update file information */
+}
+
+return(returnval);
 }
 
 /*
@@ -567,6 +586,7 @@ FILERECORD *next;
 SPLITBUF splitbuf;
 char *newbuf;
 size_t writecount;
+size_t returnval;
 
 lock_mutex(&vfs_mutex);
 
@@ -582,6 +602,14 @@ if(next == NULL) {
 
 	setlasterror(INVALID_HANDLE);
 	return(-1);
+}
+
+
+/* write to duplicated handle */
+
+if(next->dup != NULL) {
+	next=next->dup;
+	handle=next->handle;
 }
 
 if((next->flags & FILE_CHARACTER_DEVICE)) {		/* device i/o */		
@@ -603,13 +631,15 @@ if((next->flags & FILE_CHARACTER_DEVICE)) {		/* device i/o */
 
 if((next->flags == FILE_BLOCK_DEVICE)) {
 
-	if(next->blockdevice.blockio(DEVICE_WRITE,next->drive,(next->currentblock/(next->blockdevice.sectorsize*next->blockdevice.sectorsperblock)),addr) == -1) {
+	if(next->blockdevice.blockio(DEVICE_WRITE,next->drive,(next->currentblock / (next->blockdevice.sectorsize * next->blockdevice.sectorsperblock)),addr) == -1) {
 		unlock_mutex(&vfs_mutex);
 		return(-1);
 	}
 
 	next->currentblock++;			/* point to next block */
 	next->currentpos += (next->blockdevice.sectorsize*next->blockdevice.sectorsperblock);	/* update current position */
+
+	if(updatehandle(handle,next) == -1) return(-1);		/* update file information */
 
 	unlock_mutex(&vfs_mutex);
 
@@ -647,7 +677,12 @@ if(fs.write == NULL) {			/* not implemented */
 
 unlock_mutex(&vfs_mutex);
 
-return(fs.write(handle,addr,size));
+returnval=fs.write(handle,addr,size);
+if(returnval == -1) return(-1);
+
+if(updatehandle(handle,next) == -1) return(-1);		/* update file information */
+
+return(returnval);
 }
 
 
@@ -820,63 +855,95 @@ return(-1);
  */
 
 size_t dup_internal(size_t handle,size_t newhandle,size_t sourcepid,size_t destpid) {
-FILERECORD *next;
+FILERECORD *source;
+FILERECORD *dest;
 
 lock_mutex(&vfs_mutex);
 
-/* find source and destination handles */
-next=openfiles;
-	
-while(next != NULL) {					/* find handle in list */
+/* find source handle */
+source=openfiles;
 
-	if((next->handle == handle) && (next->owner_process == sourcepid)) {
-		if(openfiles == NULL) {
-			openfiles=kernelalloc(sizeof(FILERECORD));					/* add new entry */
-			if(openfiles == NULL) {
-				unlock_mutex(&vfs_mutex);
-				setlasterror(NO_MEM);
-				return(-1);
-			}
+while(source != NULL) {					/* find handle in list */
+	if((source->handle == handle) && (source->owner_process == sourcepid)) break;
 
-			openfiles_last=openfiles;
-		}
-		else
-		{
-			openfiles_last->next=kernelalloc(sizeof(FILERECORD));
-			if(openfiles_last->next == NULL) {
-				unlock_mutex(&vfs_mutex);
-				setlasterror(NO_MEM);
-				return(-1);
-			}
-
-			openfiles_last=openfiles_last->next;		/* point to new end */
-		}
-
-		memcpy(openfiles_last,next,sizeof(FILERECORD));		/* copy file handle */
-
-		if(newhandle == -1) {			/* assign handle */
-			openfiles_last->handle=++highest_handle;
-		}
-		else
-		{
-			openfiles_last->handle=next->handle;
-		}
-
-		openfiles_last->owner_process=destpid;
-		openfiles_last->next=NULL;
-
-		unlock_mutex(&vfs_mutex);
-		setlasterror(NO_ERROR);
-
-		return(openfiles_last->handle);
-	}
-	
-	next=next->next;
+	source=source->next;
 }
 
+if(source == NULL) {		/* handle not found */
+	setlasterror(INVALID_HANDLE);
+	return(-1);
+}
+
+if(newhandle == -1) {		/* assign handle */
+	/* create new open file entry */
+
+	if(openfiles == NULL) {
+		openfiles=kernelalloc(sizeof(FILERECORD));					/* add new entry */
+		if(openfiles == NULL) {
+			unlock_mutex(&vfs_mutex);
+			setlasterror(NO_MEM);
+			return(-1);
+		}
+
+		openfiles_last=openfiles;
+	}
+	else
+	{
+		openfiles_last->next=kernelalloc(sizeof(FILERECORD));
+		if(openfiles_last->next == NULL) {
+			unlock_mutex(&vfs_mutex);
+
+			setlasterror(NO_MEM);
+			return(-1);
+		}
+
+		openfiles_last=openfiles_last->next;		/* point to new end */
+	}
+
+	memcpy(openfiles_last,source,sizeof(FILERECORD));
+
+	openfiles_last->handle=++highest_handle;
+	openfiles_last->next=NULL;
+
+	dest=openfiles_last;
+}
+else
+{
+	dest=openfiles;
+
+	while(dest != NULL) {					/* find handle in list */
+		if((dest->handle == newhandle) && (dest->owner_process == destpid)) break;
+
+		dest=dest->next;
+	}
+
+	if(dest == NULL) {		/* handle not found */
+		setlasterror(INVALID_HANDLE);
+		return(-1);
+	}
+
+	dest->attribs=source->attribs;
+//	memcpy(&dest->create_time_date,&source->create_time_date,sizeof(TIME));
+//	memcpy(&dest->last_written_time_date,&source->last_written_time_date,sizeof(TIME));
+//	memcpy(&dest->last_written_time_date,&source->create_time_date,sizeof(TIME));
+	dest->filesize=source->filesize;
+	dest->currentblock=source->currentblock;
+	dest->previousblock=source->previousblock;
+	dest->dirent=source->dirent;
+	dest->access=source->access;
+	dest->currentpos=source->currentpos;
+	dest->previouspos=source->previouspos;
+}
+
+/* point duplicate entries to each other */
+
+if(sourcepid == destpid) {
+	source->dup=dest;
+	dest->dup=source;
+}
+		
 unlock_mutex(&vfs_mutex);
-setlasterror(INVALID_HANDLE);
-return(-1);
+return(0);
 }
 
 /*
@@ -1053,7 +1120,7 @@ size_t tell(size_t handle) {
 FILERECORD *next;
 size_t count=0;
 
-unlock_mutex(&vfs_mutex);
+lock_mutex(&vfs_mutex);
 
 next=openfiles;
 
@@ -1074,9 +1141,16 @@ if(next == NULL) {
 	return(-1);
 }
 
+if((next->flags & FILE_CHARACTER_DEVICE) || (next->flags & FILE_FIFO)) {		/* can't get file position for character device or pipe */
 	unlock_mutex(&vfs_mutex);
 
-	return(next->currentpos);				/* return position */
+	setlasterror(NOT_FILE);
+	return(-1);
+}
+
+unlock_mutex(&vfs_mutex);
+
+return(next->currentpos);				/* return position */
 }
 
 /*
@@ -1244,8 +1318,35 @@ while(next != NULL) {
 
 	if((next->handle == handle) && (next->owner_process == getpid())) {		/* found handle */
 
-		memcpy(next,buf,sizeof(FILERECORD));		/* copy data */
+		/* update information for handle */
+		next->attribs=buf->attribs;
+//		memcpy(&next->create_time_date,&buf->create_time_date,sizeof(TIME));
+//		memcpy(&next->last_written_time_date,&buf->last_written_time_date,sizeof(TIME));
+//		memcpy(&next->last_written_time_date,&buf->create_time_date,sizeof(TIME));
+		next->filesize=buf->filesize;
+		next->currentblock=buf->currentblock;
+		next->previousblock=buf->previousblock;
+		next->dirent=buf->dirent;
+		next->access=buf->access;
+		next->currentpos=buf->currentpos;
+		next->previouspos=buf->previouspos;
 
+		if(next->dup != NULL) {
+			/* update information for duplicated handle */
+				/* update information for handle */
+			next->dup->attribs=next->attribs;
+			memcpy(&next->dup->create_time_date,&next->create_time_date,sizeof(TIME));
+			memcpy(&next->dup->last_written_time_date,&next->last_written_time_date,sizeof(TIME));
+			memcpy(&next->dup->last_written_time_date,&next->create_time_date,sizeof(TIME));
+			next->dup->filesize=next->filesize;
+			next->dup->currentblock=next->currentblock;
+			next->dup->previousblock=next->previousblock;
+			next->dup->dirent=next->dirent;
+			next->dup->access=next->access;
+			next->dup->currentpos=next->currentpos;
+			next->dup->previouspos=next->previouspos;
+		}
+	
 		unlock_mutex(&vfs_mutex);
 
 		setlasterror(NO_ERROR);
@@ -1283,7 +1384,7 @@ if(gethandle(handle,&seek_file_record) == -1) {			/* bad handle */
 if((seek_file_record.flags & FILE_DIRECTORY) || 
    (seek_file_record.flags & FILE_CHARACTER_DEVICE) ||
    (seek_file_record.flags & FILE_FIFO)) {		/* not file or block device */
-	setlasterror(ACCESS_ERROR);
+	setlasterror(NOT_FILE);
 	return(-1);
 }
 
@@ -1721,9 +1822,10 @@ kprintf_direct("\n");
 	
 next=openfiles;
 while(next != NULL) {
-	kprintf_direct("dumphandles() next=%X\n",next);
-	kprintf_direct("dumphandles() next->next=%X\n",next->next);
+	kprintf_direct("dumphandles()=%X %X %s\n",next,next->handle,next->filename);
 	next=next->next;
 }
+
+return;
 }
 

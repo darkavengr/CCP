@@ -107,6 +107,7 @@ char *errors[] = {
 "File already exists"
 "",\
 "Can't create directory entry",\
+"Is not a file",\
 };
 
 

@@ -89,7 +89,7 @@
 		struct FILELOCK *next;
 	} __attribute__((packed)) FILELOCK;
 
-	typedef struct {
+	typedef struct FILERECORD {
 		uint8_t filename[MAX_PATH];
 		size_t attribs;
 		TIME create_time_date;
@@ -119,7 +119,8 @@
 		PIPE *pipelast;
 		PIPE *pipereadptr;
 		FILELOCK *filelocklist;
-		struct FILERECORD *next;		
+		struct FILERECORD *dup;
+		struct FILERECORD *next;	
 	} __attribute__((packed)) FILERECORD;
 #endif
 

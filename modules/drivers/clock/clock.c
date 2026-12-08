@@ -25,10 +25,9 @@
 #include "clock.h"
 #include "debug.h"
 #include "string.h"
+#include "time.h"
 
 #define MODULE_INIT clock_init
-
-uint16_t cmos_rtc_offsets[] = { 4,2,0,7,8,9,0x32,0xFFFF };		/* offsets to read time and date */
 
 /*
  * Initialize RTC
@@ -60,44 +59,6 @@ return(NO_ERROR);
 }
 
 /*
- * Clock I/O function
- *
- * In:  op	Operation (0=read,1=write)
-	       	buf	Buffer
-	ignored	This parameter is ignored
- *
- *  Returns: 0 on success or -1 on failure
- *
- */
-
-size_t clock_io_internal(size_t op,void *buf) {
-uint8_t *bufptr=buf;
-size_t count=0;
-
-DEBUG_PRINT_HEX(buf);
-
-do {
-	outb(CMOS_COMMAND_PORT,cmos_rtc_offsets[count]);	/* set read or write address in CMOS RAM */
-
-	if(op == DEVICE_READ) {
-		*bufptr=inb(CMOS_DATA_PORT);			/* read CMOS RAM data */
-
-		kprintf_direct("%X: %X\n",cmos_rtc_offsets[count],*bufptr);
-		bufptr++;
-	}
-	else
-	{
-		outb(CMOS_DATA_PORT,*bufptr++);			/* write CMOS RAM data */
-	}
-
-	count++;
-} while(cmos_rtc_offsets[count] != 0xFFFF);
-
-setlasterror(NO_ERROR);
-return(CMOS_TIMEDATE_SIZE);
-}
-
-/*
  * Read RTC
  *
  * In:  buf	Buffer
@@ -106,8 +67,34 @@ return(CMOS_TIMEDATE_SIZE);
  *  Returns: 0 on success or -1 on failure
  *
  */
-size_t clockio_read(void *buf,size_t ignored) {
-return(clock_io_internal(DEVICE_READ,buf));
+size_t clockio_read(TIME *buf,size_t ignored) {
+uint8_t temp;
+
+/* get time */
+outb(CMOS_COMMAND_PORT,CMOS_HOURS);	/* get hours */
+buf->hours=inb(CMOS_DATA_PORT);
+
+outb(CMOS_COMMAND_PORT,CMOS_MINUTES);	/* get minutes */
+buf->minutes=inb(CMOS_DATA_PORT);
+
+outb(CMOS_COMMAND_PORT,CMOS_SECONDS);	/* get seconds */
+buf->seconds=inb(CMOS_DATA_PORT);
+
+/* get TIME */
+outb(CMOS_COMMAND_PORT,CMOS_DAY);	/* get day */
+buf->day=inb(CMOS_DATA_PORT);
+
+outb(CMOS_COMMAND_PORT,CMOS_MONTH);	/* get month */
+buf->month=inb(CMOS_DATA_PORT);
+
+outb(CMOS_COMMAND_PORT,CMOS_CENTURY);	/* get century */
+buf->year=inb(CMOS_DATA_PORT) << 8;
+
+outb(CMOS_COMMAND_PORT,CMOS_YEAR);	/* get year */
+temp=inb(CMOS_DATA_PORT);
+
+buf->year |= temp;
+return(0);
 }
 
 /*
@@ -119,7 +106,30 @@ return(clock_io_internal(DEVICE_READ,buf));
  *  Returns: 0 on success or -1 on failure
  *
  */
-size_t clockio_write(void *buf,size_t ignored) {
-return(clock_io_internal(DEVICE_WRITE,buf));
-}
+size_t clockio_write(TIME *buf,size_t ignored) {
+/* set time */
+outb(CMOS_COMMAND_PORT,CMOS_HOURS);	/* set hours */
+outb(CMOS_DATA_PORT,buf->hours);
 
+outb(CMOS_COMMAND_PORT,CMOS_MINUTES);	/* set minutes */
+outb(CMOS_DATA_PORT,buf->minutes);
+
+outb(CMOS_COMMAND_PORT,CMOS_SECONDS);	/* set seconds */
+outb(CMOS_DATA_PORT,buf->seconds);
+
+/* set TIME */
+outb(CMOS_COMMAND_PORT,CMOS_DAY);	/* set day */
+outb(CMOS_DATA_PORT,buf->day);
+
+outb(CMOS_COMMAND_PORT,CMOS_MONTH);	/* set month */
+outb(CMOS_DATA_PORT,buf->month);
+
+outb(CMOS_COMMAND_PORT,CMOS_CENTURY);	/* set century */
+outb(CMOS_DATA_PORT,buf->year >> 8);
+
+outb(CMOS_COMMAND_PORT,CMOS_YEAR);	/* set year */
+outb(CMOS_DATA_PORT,buf->year & 0xff);
+
+
+return(0);
+}
